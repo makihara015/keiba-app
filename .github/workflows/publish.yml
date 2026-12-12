@@ -1,0 +1,103 @@
+name: 予想アプリを公開する
+
+# 非公開の makihara015/keiba の reports/app.html・horses.html・bets.html だけを読み、GitHub Pages で公開する（2026-12-12 ユーザー「アプリだけを入れた別の公開リポジトリ」）。
+# 15 分ごとに確かめ、中身が変わったときだけ公開し直す（手で動かしたときは必ず公開）。公開リポジトリなので Actions の分数はかからない。
+# 準備（README にも）: Settings → Pages → Source を「GitHub Actions」、Secrets の KEIBA_TOKEN（keiba だけを読める fine-grained トークン、Contents は読み取りだけ）。
+# アプリの中身（13MB）はこのリポジトリには入れない（履歴がふくらむため）。入れるのは version.txt（中身の指紋）だけ。
+# 「60 日コミットがないと定期の実行が止まる」決まりにかからないよう、50 日コミットが無ければ空のコミットをする。
+on:
+  schedule:
+    - cron: "4,19,34,49 * * * *"   # 0・15・30・45 分は混んで遅れやすいのでずらす
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+      version: ${{ steps.diff.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: keiba からアプリだけを取る
+        env:
+          TOKEN: ${{ secrets.KEIBA_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then echo "::error::Secrets に KEIBA_TOKEN がありません"; exit 1; fi
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/makihara015/keiba.git" src
+          git -C src sparse-checkout set --no-cone /reports/app.html /reports/horses.html /reports/bets.html
+          git -C src remote set-url origin https://github.com/makihara015/keiba.git   # 3 ファイルを取り終えてから、トークンをディスクに残さない
+          python3 tools/build_site.py src/reports site
+          echo "keiba の $(git -C src log -1 --format='%h %ci')" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: 中身が変わったか
+        id: diff
+        run: |
+          new=$(cat site/index.html site/horses.html site/bets.html | sha256sum | cut -c1-16)
+          old=$(cat version.txt 2>/dev/null || true)
+          echo "前: ${old:-なし} / 今: $new" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "version=$new" >> "$GITHUB_OUTPUT"
+          echo "$new" > site/version.txt
+          if [ "$new" = "$old" ] && [ "${{ github.event_name }}" = schedule ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.diff.outputs.changed == 'true'
+        with:
+          path: site
+
+  deploy:
+    needs: check
+    if: needs.check.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/configure-pages@v5
+      - id: deploy
+        uses: actions/deploy-pages@v4
+
+  record:
+    needs: [check, deploy]
+    # 公開したら指紋を残す。公開しなかった回も、50 日コミットが無ければ空のコミットをする
+    if: ${{ !cancelled() && needs.check.result == 'success' && (needs.deploy.result == 'success' || needs.deploy.result == 'skipped') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: 指紋を残す
+        env:
+          CHANGED: ${{ needs.check.outputs.changed }}
+          VERSION: ${{ needs.check.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ "$CHANGED" = true ]; then
+            echo "$VERSION" > version.txt
+            git add version.txt
+            git commit -qm "公開したアプリの指紋 $VERSION" || exit 0
+          elif [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $((50 * 86400)) ]; then
+            git commit -q --allow-empty -m "定期の実行を止めないための空のコミット（50 日）"
+          else
+            exit 0
+          fi
+          git pull -q --rebase origin "$GITHUB_REF_NAME" && git push -q origin "HEAD:$GITHUB_REF_NAME"
