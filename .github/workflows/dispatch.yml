@@ -8,6 +8,11 @@ name: keiba の定期の仕事を時刻どおりに起動する
 # 外のスケジューラーには、keiba-app の Actions だけを読み書きできる別のトークンを置く（keiba には触れない）。
 on:
   workflow_dispatch:
+    inputs:
+      check:
+        description: "true なら鍵（KEIBA_TOKEN）で keiba の Actions を起動できるかだけ確かめる（何も起動しない）"
+        required: false
+        default: ""
   schedule:
     - cron: "2,12,22,32,42,52 * * * *"   # 外のスケジューラーが止まったときの控え（GitHub の定期なので遅れることがある）
 
@@ -37,7 +42,19 @@ jobs:
           git -C src sparse-checkout set --no-cone /.github/workflows/
           git -C src remote set-url origin https://github.com/makihara015/keiba.git
 
+      - name: 鍵の確かめ（check=true のときだけ。何も起動しない）
+        if: ${{ github.event.inputs.check == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.KEIBA_TOKEN }}
+        run: |
+          # workflow_dispatch を持たない budget.yml を起動しようとする。権限があれば 422（起動できない workflow）、無ければ 403 が返る
+          out=$(gh api -X POST repos/makihara015/keiba/actions/workflows/budget.yml/dispatches -f ref=main 2>&1 || true)
+          echo "$out" | head -3
+          if echo "$out" | grep -q "HTTP 422"; then echo "OK: KEIBA_TOKEN で keiba の Actions を起動できる" | tee -a "$GITHUB_STEP_SUMMARY"
+          else echo "::error::KEIBA_TOKEN に keiba の Actions: Read and write が付いていない（$out）"; exit 1; fi
+
       - name: 時刻が来た仕事を起動する
+        if: ${{ github.event.inputs.check != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.KEIBA_TOKEN }}
         run: python3 tools/dispatch.py src/.github/workflows
