@@ -9,6 +9,11 @@ on:
   schedule:
     - cron: "4,19,34,49 * * * *"   # 0・15・30・45 分は混んで遅れやすいのでずらす（12/12 20:40 時刻指定が一度も動かなかったので、登録し直すために書き直した）
   workflow_dispatch:
+    inputs:
+      auto:
+        description: "dispatch.yml からの定期の起動なら true（中身が変わったときだけ公開する）。手で押すときは空のまま（必ず公開）"
+        required: false
+        default: ""
 
 concurrency:
   group: pages
@@ -45,7 +50,7 @@ jobs:
           echo "前: ${old:-なし} / 今: $new" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "version=$new" >> "$GITHUB_OUTPUT"
           echo "$new" > site/version.txt
-          if [ "$new" = "$old" ] && [ "${{ github.event_name }}" = schedule ]; then
+          if [ "$new" = "$old" ] && { [ "${{ github.event_name }}" = schedule ] || [ "${{ github.event.inputs.auto }}" = true ]; }; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
             echo "changed=true" >> "$GITHUB_OUTPUT"

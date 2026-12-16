@@ -1,0 +1,55 @@
+name: keiba の定期の仕事を時刻どおりに起動する
+
+# 2026-12-16 ユーザー「お願い」（GitHub の定期の実行が何時間も遅れる・来ないため、外のスケジューラーから起動する）。
+# 外のスケジューラー（cron-job.org、5 分ごと）がこの workflow を API（workflow_dispatch）で呼ぶ。
+# ここで keiba の .github/workflows の時刻表を読み、時刻が来た仕事を workflow_dispatch（inputs.slot＝cron）で起動する（tools/dispatch.py）。
+# ついでに「予想アプリを公開する」も 15 分ごとに起動する。
+# 鍵: Secrets の KEIBA_TOKEN（keiba の Contents 読み取りと Actions 読み書き。publish.yml と同じトークン）。公開リポジトリなので分数はかからない。
+# 外のスケジューラーには、keiba-app の Actions だけを読み書きできる別のトークンを置く（keiba には触れない）。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "2,12,22,32,42,52 * * * *"   # 外のスケジューラーが止まったときの控え（GitHub の定期なので遅れることがある）
+
+permissions:
+  contents: read
+  actions: write   # 同じリポジトリの「予想アプリを公開する」を起動する
+
+concurrency:
+  group: dispatch
+  cancel-in-progress: false
+
+jobs:
+  dispatch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: tools/dispatch.py
+          sparse-checkout-cone-mode: false
+
+      - name: keiba の時刻表を読む
+        env:
+          TOKEN: ${{ secrets.KEIBA_TOKEN }}
+        run: |
+          git clone -q --depth 1 --filter=blob:none --sparse "https://x-access-token:${TOKEN}@github.com/makihara015/keiba.git" src
+          git -C src sparse-checkout set --no-cone /.github/workflows/
+          git -C src remote set-url origin https://github.com/makihara015/keiba.git
+
+      - name: 時刻が来た仕事を起動する
+        env:
+          GH_TOKEN: ${{ secrets.KEIBA_TOKEN }}
+        run: python3 tools/dispatch.py src/.github/workflows
+
+      - name: 予想アプリを公開する（15 分ごと）
+        if: ${{ !cancelled() }}   # 起動に失敗があっても公開は続ける
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh run list -R "$GITHUB_REPOSITORY" -w publish.yml -L 1 --json createdAt --jq '.[0].createdAt // ""')
+          if [ -z "$last" ] || [ $(( $(date -u +%s) - $(date -u -d "$last" +%s) )) -ge 840 ]; then
+            gh workflow run publish.yml -R "$GITHUB_REPOSITORY" --ref main -f auto=true && echo "公開を起動した（前回 ${last:-なし}）"
+          else
+            echo "公開は前回 $last から 14 分たっていないので起動しない"
+          fi
