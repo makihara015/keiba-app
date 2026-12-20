@@ -79,9 +79,20 @@ def main() -> int:
         crons = re.findall(r'^\s*#\s*dispatch-cron:\s*"([^"]+)"', text, flags=re.M)
         if not crons or not re.search(r"^\s*workflow_dispatch:", text, flags=re.M):
             continue
+        state = None
         for cron in crons:
             at = last_fire(cron, now)
             if at is None:
+                continue
+            if state is None:
+                # 手で止めた workflow（12/20 予算切れで止めた nk_predict など）は失敗にせず飛ばす
+                try:
+                    state = json.loads(gh("api", f"repos/{REPO}/actions/workflows/{f.name}")).get("state") or ""
+                except subprocess.CalledProcessError as e:
+                    print(f"::warning::{f.name}: 状態を読めなかった（{e}）。起動を試す")
+                    state = ""
+            if state and state != "active":
+                print(f"{f.name} [{cron}]: 止めてある（{state}）ので起動しない")
                 continue
             since = (at - dt.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
             label = f"{f.name} [{cron}]（予定 {at.astimezone(JST):%H:%M} JST）"
